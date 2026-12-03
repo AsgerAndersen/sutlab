@@ -102,11 +102,18 @@ def _make_sheet_name(field_name: str) -> str:
 
 # Field name suffixes that indicate all data columns hold fraction values that
 # should be displayed as percentages in Excel (0.05 → 5.0 %).
-_PERCENTAGE_FIELD_SUFFIXES = ("_distribution", "_rates", "_growth", "_contributions")
+_PERCENTAGE_FIELD_SUFFIXES = (
+    "_distribution", "_rates", "_growth", "_contributions", "_coefficients",
+)
+
+# Row labels in the ``transaction_txt`` index level whose values are ratios
+# (formatted as percentages) in otherwise numeric tables.
+_PERCENTAGE_TRANSACTION_TXT_LABELS = ("Input coefficient",)
 
 # Default Excel number format strings (1 decimal place).
 _EXCEL_NUMBER_FORMAT = "#,##0.0"
 _EXCEL_PERCENTAGE_FORMAT = "0.0%"
+_EXCEL_INTEGER_FORMAT = "#,##0"
 
 
 def _excel_number_format(decimals: int) -> str:
@@ -145,14 +152,30 @@ def _apply_number_formats(
 ) -> None:
     """Apply Excel number formats to the data cells of a written worksheet.
 
-    The format applied to each cell depends on the field name and column name:
+    The format applied to each cell depends on the field name, column name
+    and row label:
 
     - If ``all_rel=True``, all data cells receive the percentage format
-      regardless of field name or column name.
-    - If ``field_name`` ends with ``_distribution``, ``_rates``, or ``_growth``
-      all data cells receive the percentage format (``0.0%``).
-    - Otherwise data cells receive the number format (``#,##0.0``), except
-      columns whose name starts with ``rel_``, which receive ``0.0%``.
+      regardless of field name, column name or row label.
+    - If ``field_name`` ends with ``_distribution``, ``_rates``, ``_growth``,
+      ``_contributions`` or ``_coefficients``, all data cells receive the
+      percentage format (``0.0%``).
+    - Otherwise each cell is formatted by the first matching rule:
+
+      - row with a ``summary`` label starting with ``share_`` → percentage;
+      - row with a ``summary`` label starting with ``n_`` → integer;
+      - row with ``transaction_txt`` equal to ``"Input coefficient"`` →
+        percentage;
+      - column whose name starts with ``rel_`` → percentage;
+      - column whose name starts with ``n_`` → integer;
+      - anything else → number format (``#,##0.0``).
+
+    Only number-formatted cells are divided by ``display_unit``; counts and
+    percentages never are.
+
+    Row labels are read from the worksheet's index columns rather than from
+    ``df``, because the written sheet may be filtered or sorted by the
+    display configuration.
 
     Non-numeric cells (strings, ``None``) are left unchanged.  Header rows
     and index columns are skipped.
@@ -179,22 +202,62 @@ def _apply_number_formats(
     is_all_percentage = all_rel or field_name.endswith(_PERCENTAGE_FIELD_SUFFIXES)
 
     # For "mostly number" tables, track which data-column positions carry
-    # relative values and should be formatted as percentages instead.
+    # relative values (percentages) or counts (integers).
     rel_col_positions: set[int] = set()
+    count_col_positions: set[int] = set()
     if not is_all_percentage:
         rel_col_positions = {
             i for i, col in enumerate(data_cols)
             if isinstance(col, str) and col.startswith("rel_")
         }
+        count_col_positions = {
+            i for i, col in enumerate(data_cols)
+            if isinstance(col, str) and col.startswith("n_")
+        }
 
-    for row in ws.iter_rows(
-        min_row=n_header_rows + 1,
-        min_col=n_index_cols + 1,
-    ):
-        for col_offset, cell in enumerate(row):
+    # Worksheet column numbers (1-based) of the index levels that carry
+    # row-level format information, or None when the level is absent.
+    index_names = list(df.index.names)
+    summary_ws_col = None
+    if "summary" in index_names:
+        summary_ws_col = index_names.index("summary") + 1
+    transaction_txt_ws_col = None
+    if "transaction_txt" in index_names:
+        transaction_txt_ws_col = index_names.index("transaction_txt") + 1
+
+    for row_number in range(n_header_rows + 1, ws.max_row + 1):
+        # Decide the row-level format (None = decide per column).
+        row_kind = None
+        if not is_all_percentage:
+            if summary_ws_col is not None:
+                summary_label = ws.cell(row=row_number, column=summary_ws_col).value
+                if isinstance(summary_label, str):
+                    if summary_label.startswith("share_"):
+                        row_kind = "percentage"
+                    elif summary_label.startswith("n_"):
+                        row_kind = "integer"
+            if row_kind is None and transaction_txt_ws_col is not None:
+                transaction_txt = ws.cell(row=row_number, column=transaction_txt_ws_col).value
+                if transaction_txt in _PERCENTAGE_TRANSACTION_TXT_LABELS:
+                    row_kind = "percentage"
+
+        for col_offset in range(len(data_cols)):
+            cell = ws.cell(row=row_number, column=n_index_cols + 1 + col_offset)
             if not isinstance(cell.value, (int, float)):
                 continue
-            if is_all_percentage or col_offset in rel_col_positions:
+
+            if is_all_percentage:
+                cell_kind = "percentage"
+            elif row_kind is not None:
+                cell_kind = row_kind
+            elif col_offset in rel_col_positions:
+                cell_kind = "percentage"
+            elif col_offset in count_col_positions:
+                cell_kind = "integer"
+            else:
+                cell_kind = "number"
+
+            if cell_kind == "percentage":
                 if rel_base == 100:
                     cell.number_format = _excel_percentage_format(decimals)  # Excel auto-multiplies by 100
                 else:
@@ -203,6 +266,8 @@ def _apply_number_formats(
                     fmt_str = f"0.{decimal_part}" if decimal_part else "0"
                     cell.value = cell.value * rel_base
                     cell.number_format = f'{fmt_str}"{symbol}"'
+            elif cell_kind == "integer":
+                cell.number_format = _EXCEL_INTEGER_FORMAT
             else:
                 cell.number_format = _excel_number_format(decimals)
                 if display_unit is not None:

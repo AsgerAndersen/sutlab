@@ -310,6 +310,74 @@ def test_apply_number_formats_skips_header_and_index(tmp_path):
     assert ws["A2"].number_format == index_fmt_before
 
 
+def test_apply_number_formats_coefficients_table(tmp_path):
+    """Data cells in a _coefficients table receive the percentage format."""
+    df = pd.DataFrame({"2021": [0.6]}, index=pd.Index(["A"], name="label"))
+    ws = _write_df_to_ws(tmp_path, df)
+    _apply_number_formats(ws, df, "use_products_coefficients", display_unit=1000)
+    assert ws["B2"].number_format == _EXCEL_PERCENTAGE_FORMAT
+    assert ws["B2"].value == pytest.approx(0.6)
+
+
+def test_apply_number_formats_summary_rows(tmp_path):
+    """share_ rows get percentage, n_ rows integer, other rows number format.
+
+    Only the number-formatted rows are divided by display_unit.
+    """
+    index = pd.MultiIndex.from_tuples(
+        [("X", "total_use"), ("X", "n_products"), ("X", "n_products_p50"), ("X", "share_max")],
+        names=["industry", "summary"],
+    )
+    df = pd.DataFrame({"2021": [5000.0, 3.0, 2.0, 0.4]}, index=index)
+    ws = _write_df_to_ws(tmp_path, df)
+    _apply_number_formats(ws, df, "use_products_summary", display_unit=1000)
+    assert ws["C2"].number_format == _EXCEL_NUMBER_FORMAT
+    assert ws["C2"].value == pytest.approx(5.0)
+    assert ws["C3"].number_format == "#,##0"
+    assert ws["C3"].value == pytest.approx(3.0)
+    assert ws["C4"].number_format == "#,##0"
+    assert ws["C5"].number_format == _EXCEL_PERCENTAGE_FORMAT
+    assert ws["C5"].value == pytest.approx(0.4)
+
+
+def test_apply_number_formats_input_coefficient_row(tmp_path):
+    """Input coefficient rows get percentage format and are not divided."""
+    index = pd.MultiIndex.from_tuples(
+        [("X", "Gross value added"), ("X", "Input coefficient")],
+        names=["industry", "transaction_txt"],
+    )
+    df = pd.DataFrame({"2021": [4000.0, 0.6]}, index=index)
+    ws = _write_df_to_ws(tmp_path, df)
+    _apply_number_formats(ws, df, "balance", display_unit=1000)
+    assert ws["C2"].number_format == _EXCEL_NUMBER_FORMAT
+    assert ws["C2"].value == pytest.approx(4.0)
+    assert ws["C3"].number_format == _EXCEL_PERCENTAGE_FORMAT
+    assert ws["C3"].value == pytest.approx(0.6)
+
+
+def test_apply_number_formats_n_column_is_integer(tmp_path):
+    """In a non-percentage table, n_ columns get integer format and are not divided."""
+    df = pd.DataFrame(
+        {"n_changes": [12.0], "diff_norm": [5000.0]},
+        index=pd.Index(["A"], name="product"),
+    )
+    ws = _write_df_to_ws(tmp_path, df)
+    _apply_number_formats(ws, df, "supply_products_summary", display_unit=1000)
+    assert ws["B2"].number_format == "#,##0"
+    assert ws["B2"].value == pytest.approx(12.0)
+    assert ws["C2"].number_format == _EXCEL_NUMBER_FORMAT
+    assert ws["C2"].value == pytest.approx(5.0)
+
+
+def test_apply_number_formats_all_rel_overrides_row_rules(tmp_path):
+    """With all_rel=True, n_ summary rows are also percentages."""
+    index = pd.MultiIndex.from_tuples([("X", "n_products")], names=["industry", "summary"])
+    df = pd.DataFrame({"2021": [0.1]}, index=index)
+    ws = _write_df_to_ws(tmp_path, df)
+    _apply_number_formats(ws, df, "use_products_summary", all_rel=True)
+    assert ws["C2"].number_format == _EXCEL_PERCENTAGE_FORMAT
+
+
 # ---------------------------------------------------------------------------
 # _set_value_column_widths
 # ---------------------------------------------------------------------------
